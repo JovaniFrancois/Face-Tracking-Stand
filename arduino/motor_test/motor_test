@@ -1,0 +1,52 @@
+// STEP 1: Motor test for L298N + 2 DC gear motors on Arduino UNO R4 WiFi
+// Pins below follow the wiring in the build video. If your wires differ, change them here.
+
+const int ENA = 11;  // left motor speed (PWM pin)
+const int IN1 = 7;   // left motor direction
+const int IN2 = 6;
+const int IN3 = 5;   // right motor direction
+const int IN4 = 4;
+const int ENB = 10;  // right motor speed (PWM pin)
+
+const int TEST_SPEED = 180;  // 0-255. If a motor just hums, raise this.
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(ENA, OUTPUT); pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT); pinMode(ENB, OUTPUT);
+  stopAll();
+  delay(2000);  // time to step back
+}
+
+void setLeft(int speed) {   // -255..255
+  digitalWrite(IN1, speed > 0);
+  digitalWrite(IN2, speed < 0);
+  analogWrite(ENA, abs(speed));
+}
+
+void setRight(int speed) {  // -255..255
+  digitalWrite(IN3, speed > 0);
+  digitalWrite(IN4, speed < 0);
+  analogWrite(ENB, abs(speed));
+}
+
+void stopAll() { setLeft(0); setRight(0); }
+
+void run(const char* label, int l, int r) {
+  Serial.println(label);
+  setLeft(l); setRight(r);
+  delay(1000);
+  stopAll();
+  delay(800);
+}
+
+void loop() {
+  run("Left motor forward",  TEST_SPEED, 0);
+  run("Left motor backward", -TEST_SPEED, 0);
+  run("Right motor forward",  0, TEST_SPEED);
+  run("Right motor backward", 0, -TEST_SPEED);
+  run("Spin in place (left fwd, right back)", TEST_SPEED, -TEST_SPEED);
+  run("Spin other way", -TEST_SPEED, TEST_SPEED);
+  Serial.println("--- done, repeating in 3s ---");
+  delay(3000);
+}
