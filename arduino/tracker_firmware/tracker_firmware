@@ -1,0 +1,68 @@
+// STEP 2: Firmware. Listens for turn commands over USB serial and spins the stand.
+// Pins follow the wiring in the build video. If your wires differ, change them here.
+//
+// Commands (newline-terminated):
+//   T <n>   turn command, n from -100 (full left) to 100 (full right). 0 = stop
+//   S       stop
+// Failsafe: if no command arrives for 500 ms, motors stop.
+
+const int ENA = 11;
+const int IN1 = 7;
+const int IN2 = 6;
+const int IN3 = 5;
+const int IN4 = 4;
+const int ENB = 10;
+
+const int MIN_PWM = 120;         // lowest PWM that actually gets the motors moving; tune this
+const int MAX_PWM = 255;
+const bool INVERT_TURN = false;  // flip if the stand turns the wrong way
+const unsigned long TIMEOUT_MS = 500;
+
+unsigned long lastCmd = 0;
+
+void setLeft(int s) {
+  digitalWrite(IN1, s > 0);
+  digitalWrite(IN2, s < 0);
+  analogWrite(ENA, abs(s));
+}
+
+void setRight(int s) {
+  digitalWrite(IN3, s > 0);
+  digitalWrite(IN4, s < 0);
+  analogWrite(ENB, abs(s));
+}
+
+void stopAll() { setLeft(0); setRight(0); }
+
+// Spin in place: wheels run opposite directions.
+void turn(int cmd) {
+  if (INVERT_TURN) cmd = -cmd;
+  cmd = constrain(cmd, -100, 100);
+  if (cmd == 0) { stopAll(); return; }
+  int pwm = map(abs(cmd), 1, 100, MIN_PWM, MAX_PWM);
+  int dir = (cmd > 0) ? 1 : -1;
+  setLeft(dir * pwm);
+  setRight(-dir * pwm);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(ENA, OUTPUT); pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT); pinMode(ENB, OUTPUT);
+  stopAll();
+}
+
+void loop() {
+  if (Serial.available()) {
+    String line = Serial.readStringUntil('\n');
+    line.trim();
+    if (line.startsWith("T")) {
+      turn(line.substring(1).toInt());
+      lastCmd = millis();
+    } else if (line.startsWith("S")) {
+      stopAll();
+      lastCmd = millis();
+    }
+  }
+  if (millis() - lastCmd > TIMEOUT_MS) stopAll();
+}
