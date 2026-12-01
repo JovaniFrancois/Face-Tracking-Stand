@@ -1,0 +1,49 @@
+"""Talks to the Arduino over USB serial. Protocol: 'T <-100..100>\\n' to turn, 'S\\n' to stop."""
+import time
+
+import serial
+from serial.tools import list_ports
+
+ARDUINO_VID = 0x2341  # Arduino's USB vendor id
+
+
+class MotorController:
+    def __init__(self, port=None, baud=115200, dry_run=False):
+        self.ser = None
+        self.dry_run = dry_run
+        self.last_cmd = 0
+        if dry_run:
+            return
+
+        port = port or self.find_arduino()
+        if port is None:
+            raise RuntimeError(
+                "No Arduino found. Plug it in, or pass --port COM6. "
+                "Also close the Arduino IDE Serial Monitor (only one program can use the port)."
+            )
+        self.ser = serial.Serial(port, baud, timeout=0.1)
+        time.sleep(2)  # give the board a moment after the port opens
+        print(f"Connected to Arduino on {port}")
+
+    @staticmethod
+    def find_arduino():
+        for p in list_ports.comports():
+            if p.vid == ARDUINO_VID:
+                return p.device
+        return None
+
+    def turn(self, cmd):
+        """cmd: -100 (full left) .. 100 (full right). 0 stops."""
+        cmd = max(-100, min(100, int(cmd)))
+        self.last_cmd = cmd
+        if self.ser:
+            self.ser.write(f"T {cmd}\n".encode())
+
+    def stop(self):
+        self.turn(0)
+
+    def close(self):
+        if self.ser:
+            self.ser.write(b"S\n")
+            self.ser.close()
+            self.ser = None
