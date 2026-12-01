@@ -1,0 +1,153 @@
+"""
+Face-tracking phone stand.
+Finds the biggest face in the camera feed and steers the base so the face stays centered.
+
+Examples:
+  python run_tracker.py --dry-run                  # camera + detection only, no Arduino
+  python run_tracker.py --test-motors              # spin the stand left/right to check the link
+  python run_tracker.py                            # full tracking (auto-finds the Arduino)
+  python run_tracker.py --camera 1 --flip          # other camera, reverse direction
+  python run_tracker.py --camera http://192.168.1.50:8080/video   # phone IP-camera stream
+Press q in the preview window to quit.
+"""
+import argparse
+import time
+
+import cv2
+
+from camera_handler import CameraHandler
+from motor_controller import MotorController
+
+try:
+    import face_recognition  # same detector as the face-recognition app
+    HAVE_FR = True
+except ImportError:
+    HAVE_FR = False
+
+_haar = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+DETECT_WIDTH = 320  # detect on a small copy of the frame; much faster, plenty accurate
+
+
+def find_faces(frame):
+    """Return a list of (x, y, w, h) boxes in full-frame pixels."""
+    h, w = frame.shape[:2]
+    scale = DETECT_WIDTH / w
+    small = cv2.resize(frame, (DETECT_WIDTH, int(h * scale)))
+    if HAVE_FR:
+        rgb = cv2.cvtColor(small, cv2.COLOR_BGR2RGB)
+        locs = face_recognition.face_locations(rgb, model="hog")  # (top, right, bottom, left)
+        boxes = [(l, t, r - l, b - t) for (t, r, b, l) in locs]
+    else:
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        boxes = [tuple(b) for b in _haar.detectMultiScale(gray, 1.2, 5, minSize=(30, 30))]
+    return [(int(x / scale), int(y / scale), int(bw / scale), int(bh / scale)) for x, y, bw, bh in boxes]
+
+
+def test_motors(motors):
+    for label, cmd in [("turning RIGHT", 60), ("stop", 0), ("turning LEFT", -60), ("stop", 0)]:
+        print(label)
+        end = time.time() + 1.0
+        while time.time() < end:
+            motors.turn(cmd)  # resend often; the Arduino stops if commands stop arriving
+            time.sleep(0.05)
+    print("Motor test done.")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Face-tracking phone stand")
+    ap.add_argument("--port", default=None, help="serial port, e.g. COM6 (auto-detected if omitted)")
+    ap.add_argument("--camera", default="0", help="camera index or stream URL")
+    ap.add_argument("--gain", type=float, default=100.0, help="turn strength per unit of error")
+    ap.add_argument("--deadzone", type=float, default=0.10, help="ignore error below this (0-1)")
+    ap.add_argument("--max-speed", type=int, default=60, help="cap on turn command (0-100)")
+    ap.add_argument("--alpha", type=float, default=0.6, help="smoothing: 1 = none, lower = smoother")
+    ap.add_argument("--flip", action="store_true", help="reverse turn direction")
+    ap.add_argument("--dry-run", action="store_true", help="don't talk to the Arduino")
+    ap.add_argument("--test-motors", action="store_true", help="spin left/right, then exit")
+    ap.add_argument("--no-preview", action="store_true", help="don't open the video window")
+    args = ap.parse_args(argv)
+
+    if not args.test_motors and not HAVE_FR and _haar.empty():
+        raise SystemExit(
+            "No face detector available. Install the one from your face-recognition app:\n"
+            "  pip install face-recognition\n"
+            "or reinstall OpenCV: pip install --force-reinstall opencv-python"
+        )
+
+    motors = MotorController(port=args.port, dry_run=args.dry_run)
+
+    if args.test_motors:
+        try:
+            test_motors(motors)
+        finally:
+            motors.close()
+        return
+
+    cam_src = int(args.camera) if args.camera.isdigit() else args.camera
+    camera = CameraHandler(cam_src)
+    if not camera.start():
+        motors.close()
+        raise SystemExit("Could not open the camera.")
+    camera.capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # less lag = steadier tracking
+
+    print("Detector:", "face_recognition (HOG)" if HAVE_FR else "OpenCV Haar cascade")
+    smoothed = 0.0
+    last_cmd = 0
+    last_seen = 0.0
+    bad_frames = 0
+
+    try:
+        while True:
+            frame = camera.read_frame()
+            if frame is None:
+                bad_frames += 1
+                if bad_frames > 50:
+                    print("Camera stopped giving frames.")
+                    break
+                time.sleep(0.02)
+                continue
+            bad_frames = 0
+
+            h, w = frame.shape[:2]
+            faces = find_faces(frame)
+            cmd = 0
+
+            if faces:
+                x, y, fw, fh = max(faces, key=lambda f: f[2] * f[3])  # biggest = closest person
+                last_seen = time.time()
+                error = ((x + fw / 2) - w / 2) / (w / 2)               # -1 (left edge) .. +1 (right edge)
+                smoothed = args.alpha * error + (1 - args.alpha) * smoothed
+                if abs(smoothed) > args.deadzone:
+                    cmd = int(max(-args.max_speed, min(args.max_speed, smoothed * args.gain)))
+                    if args.flip:
+                        cmd = -cmd
+                cv2.rectangle(frame, (x, y), (x + fw, y + fh), (0, 255, 0), 2)
+                label = f"err {smoothed:+.2f}  cmd {cmd:+d}"
+            else:
+                # Brief dropouts: keep going for 0.2 s, then stop (never run away on a lost face).
+                if time.time() - last_seen < 0.2:
+                    cmd = last_cmd
+                else:
+                    smoothed = 0.0
+                label = "no face"
+
+            last_cmd = cmd
+            motors.turn(cmd)  # sent every frame; also feeds the Arduino's failsafe timer
+
+            if not args.no_preview:
+                cv2.line(frame, (w // 2, 0), (w // 2, h), (255, 255, 255), 1)
+                color = (0, 255, 0) if faces else (0, 0, 255)
+                cv2.putText(frame, label, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
+                cv2.imshow("Face tracker (q to quit)", frame)
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    break
+    except KeyboardInterrupt:
+        pass
+    finally:
+        motors.close()
+        camera.stop()
+        cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    main()
